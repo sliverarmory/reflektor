@@ -356,12 +356,11 @@ type nlist64 struct {
 	Value uint64
 }
 
-type fileID struct {
-	INode   uint64
-	ModTime uint64
-	IsValid bool
-	_       [7]byte
-}
+// Only FileID::none is used for our anonymous images. Reserve the larger
+// inode/device/mtime/valid layout (32 bytes), all zero, which also represents
+// none in the older inode/mtime/valid layout (24 bytes). A smaller slot lets
+// newer dyld versions read into the following Diagnostics allocation.
+type fileID [4]uint64
 
 type loadChain struct {
 	Previous uintptr
@@ -631,9 +630,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 
 	buffer := bufferRO
 
-	justInTimeLoaderMake2 := findFirstAvailableSymbol(uintptr(dyld), slide, "/usr/lib/dyld",
-		"__ZN5dyld416JustInTimeLoader4makeERNS_12RuntimeStateEPKN5dyld39MachOFileEPKcRKNS_6FileIDEybbbtPKN6mach_o6LayoutE",
-	)
+	justInTimeLoaderMake := resolveDyldJITMake(uintptr(dyld), slide, "/usr/lib/dyld")
 	loadDependents := findFirstAvailableSymbol(uintptr(dyld), slide, "/usr/lib/dyld",
 		"__ZN5dyld46Loader14loadDependentsER11DiagnosticsRNS_12RuntimeStateERKNS0_11LoadOptionsE",
 		"__ZN5dyld416JustInTimeLoader14loadDependentsER11DiagnosticsRNS_12RuntimeStateERKNS_6Loader11LoadOptionsE",
@@ -753,7 +750,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 	}
 
 	missing := make([]string, 0, 8)
-	if justInTimeLoaderMake2 == 0 {
+	if justInTimeLoaderMake.address == 0 {
 		missing = append(missing, "JustInTimeLoader::make")
 	}
 	if loadDependents == 0 {
@@ -829,9 +826,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 
 	fileid := (*fileID)(unsafe.Pointer(cursor))
 	cursor += unsafe.Sizeof(fileID{})
-	fileid.INode = 0
-	fileid.ModTime = 0
-	fileid.IsValid = false
+	*fileid = fileID{}
 
 	diag := unsafe.Pointer(cursor)
 	cursor += 0x1000
@@ -886,18 +881,11 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 	// mapped image. They must remain process-resident even if a later step fails.
 	recursiveMappingsOwned = false
 
-	topLoader := call10(
-		justInTimeLoaderMake2,
+	topLoader := justInTimeLoaderMake.call(
 		apis,
 		mapped.loadAddress,
 		cStringPtr(entryName),
 		uintptr(unsafe.Pointer(fileid)),
-		0,
-		0,
-		1,
-		0,
-		0,
-		0,
 	)
 	runtime.KeepAlive(entryName)
 	if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {
@@ -925,18 +913,11 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 		if diagnosticsReady {
 			call1(diagnosticsClearError, uintptr(diag))
 		}
-		dependencyLoader := call10(
-			justInTimeLoaderMake2,
+		dependencyLoader := justInTimeLoaderMake.call(
 			apis,
 			dependency.mapped.loadAddress,
 			cStringPtr(dependencyName),
 			uintptr(unsafe.Pointer(fileid)),
-			0,
-			0,
-			1,
-			0,
-			0,
-			0,
 		)
 		runtime.KeepAlive(dependencyName)
 		if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {

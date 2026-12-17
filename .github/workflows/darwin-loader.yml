@@ -1,0 +1,108 @@
+name: Darwin Loader
+
+on:
+  push:
+  pull_request:
+  # Runner OS updates can change private dyld APIs without a source change.
+  schedule:
+    - cron: "37 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shared-library:
+    name: dyld-${{ matrix.runner }}-${{ matrix.goarch }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            goarch: amd64
+          - runner: macos-15
+            goarch: arm64
+          - runner: macos-26-intel
+            goarch: amd64
+          - runner: macos-26
+            goarch: arm64
+          # GitHub's macOS 27 Apple Silicon image uses the Xcode label.
+          - runner: xcode-27
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+      - name: Record native host and toolchain
+        run: |
+          set -euo pipefail
+          {
+            sw_vers
+            uname -m
+            go version
+            clang --version
+            zig version
+          } | tee darwin-loader-host.log
+          expected_arch=arm64
+          if [[ "${GOARCH}" == amd64 ]]; then
+            expected_arch=x86_64
+          fi
+          test "$(uname -m)" = "${expected_arch}"
+          test "$(go env GOHOSTARCH)" = "${GOARCH}"
+      - name: Test dyld ABI selection and native shared-library execution
+        run: |
+          set -euo pipefail
+          for cgo in 0 1; do
+            CGO_ENABLED="${cgo}" go test ./memmod -run '^TestDarwinJIT' -count=1 -v -timeout=5m 2>&1 | tee "darwin-loader-abi-cgo${cgo}.log"
+            for test_name in TestDarwinJITMakeKnownSignatures TestDarwinJITMakeRejectsUnknownSignatures TestDarwinJITMakePrefersMappedImage; do
+              if ! grep -Fq -- "--- PASS: ${test_name} " "darwin-loader-abi-cgo${cgo}.log"; then
+                echo "Required dyld ABI regression test did not pass with CGO_ENABLED=${cgo}: ${test_name}"
+                exit 1
+              fi
+            done
+            CGO_ENABLED="${cgo}" go test ./integration -run '^(TestLoadGeneratedCDylibAndCallStartW|TestCallExportWithArgs|TestLoadLibraryRecursiveDependencies)$' -count=1 -v -timeout=5m 2>&1 | tee "darwin-loader-native-cgo${cgo}.log"
+            for test_name in TestLoadGeneratedCDylibAndCallStartW TestCallExportWithArgs TestLoadLibraryRecursiveDependencies; do
+              if ! grep -Fq -- "--- PASS: ${test_name} " "darwin-loader-native-cgo${cgo}.log"; then
+                echo "Required native shared-library test did not pass with CGO_ENABLED=${cgo}: ${test_name}"
+                exit 1
+              fi
+            done
+            if grep -Fq -- '--- SKIP:' "darwin-loader-abi-cgo${cgo}.log" "darwin-loader-native-cgo${cgo}.log"; then
+              echo "Darwin loader regression test was skipped; refusing to pass CI."
+              exit 1
+            fi
+          done
+      - name: Test Go c-shared StartW execution and runtime lifetime
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=1 go test ./integration -run '^(TestLoadGeneratedGoDylibAndCallStartW|TestLoadGeneratedGoSharedLibraryRecursiveMode)$' -count=1 -v -timeout=5m 2>&1 | tee darwin-loader-go.log
+          for test_name in TestLoadGeneratedGoDylibAndCallStartW TestLoadGeneratedGoSharedLibraryRecursiveMode; do
+            if ! grep -Fq -- "--- PASS: ${test_name} " darwin-loader-go.log; then
+              echo "Required Go shared-library test did not pass: ${test_name}"
+              exit 1
+            fi
+          done
+          if grep -Fq -- '--- SKIP:' darwin-loader-go.log; then
+            echo "Go shared-library execution was skipped; refusing to pass CI."
+            exit 1
+          fi
+      - name: Upload Darwin loader evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: darwin-loader-${{ matrix.runner }}-${{ matrix.goarch }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: darwin-loader-*.log
