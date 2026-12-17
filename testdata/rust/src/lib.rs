@@ -227,20 +227,25 @@ mod platform {
             if perform_result != CURLE_OK {
                 curl_easy_cleanup(handle);
                 let prefix = b"error:curl-perform:";
-                error_detail[..prefix.len()].copy_from_slice(prefix);
+                let output = error_detail.as_mut_ptr();
+                ptr::copy_nonoverlapping(prefix.as_ptr(), output, prefix.len());
                 let mut number = perform_result as u32;
                 let mut start = error_detail.len();
                 loop {
                     start -= 1;
-                    error_detail[start] = b'0' + (number % 10) as u8;
+                    *output.add(start) = b'0' + (number % 10) as u8;
                     number /= 10;
                     if number == 0 {
                         break;
                     }
                 }
                 let digits = error_detail.len() - start;
-                error_detail.copy_within(start.., prefix.len());
-                return Err(&error_detail[..prefix.len() + digits]);
+                // A u32 has at most ten decimal digits, so the suffix at
+                // [54, 64) cannot overlap the prefix plus digits at [0, 29).
+                // Explicit bounded pointer copies avoid importing Rust's
+                // slice-panic/unwind support into this no_std shared library.
+                ptr::copy_nonoverlapping(output.add(start), output.add(prefix.len()), digits);
+                return Err(core::slice::from_raw_parts(output, prefix.len() + digits));
             }
 
             let mut status = 0 as c_long;

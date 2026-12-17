@@ -204,6 +204,15 @@ func assertRustSharedLibIsLoadable(t *testing.T, path string, goos string) {
 			t.Fatalf("open Rust ELF fixture: %v", err)
 		}
 		defer file.Close()
+		imports, err := file.ImportedSymbols()
+		if err != nil {
+			t.Fatalf("inspect Rust ELF fixture imports: %v", err)
+		}
+		for _, symbol := range imports {
+			if symbol.Name == "rust_eh_personality" {
+				t.Fatalf("no_std Rust ELF fixture unexpectedly imports rust_eh_personality; avoid unwind-dependent operations in the fixture")
+			}
+		}
 		for _, program := range file.Progs {
 			if program.Type == elf.PT_TLS && program.Memsz != 0 {
 				t.Fatalf("Rust ELF fixture contains unsupported PT_TLS segment (filesz=%d memsz=%d)", program.Filesz, program.Memsz)
