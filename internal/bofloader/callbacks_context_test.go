@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -74,5 +76,105 @@ func TestStopRequestedLatchesOneShotSignal(t *testing.T) {
 	stop <- struct{}{}
 	if !context.stopRequested() || !context.stopRequested() {
 		t.Fatal("stop request was not retained after one-shot signal")
+	}
+}
+
+func TestReflektorShouldStopObservesOnlyWhenPolled(t *testing.T) {
+	for _, signal := range []string{"close", "send"} {
+		t.Run(signal, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			stop := make(chan struct{}, 1)
+			context := newExecutionContext(nil, false)
+			context.stop = stop
+			calls := 0
+			context.onStopObserved = func() {
+				calls++
+				if !context.mu.TryLock() {
+					t.Error("stop observer called while execution context lock is held")
+				} else {
+					context.mu.Unlock()
+				}
+				if !context.stopRequested() {
+					t.Error("stop request was not latched before observer notification")
+				}
+			}
+			unregister, err := registerExecutionContext(context)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unregister()
+			if got := reflektorShouldStop(); got != 0 || calls != 0 {
+				t.Fatalf("poll before request = %d, notifications = %d", got, calls)
+			}
+			if signal == "close" {
+				close(stop)
+			} else {
+				stop <- struct{}{}
+			}
+			if calls != 0 || context.stopSeen.Load() {
+				t.Fatal("request was reported as observed before a poll")
+			}
+			for range 3 {
+				if got := reflektorShouldStop(); got != 1 || calls != 1 {
+					t.Fatalf("poll after request = %d, notifications = %d; want 1, 1", got, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestStopObservationNotifiesOnceUnderConcurrentPolls(t *testing.T) {
+	stop := make(chan struct{})
+	close(stop)
+	context := newExecutionContext(nil, false)
+	context.stop = stop
+	var calls atomic.Int32
+	context.onStopObserved = func() { calls.Add(1) }
+	var workers sync.WaitGroup
+	for range 16 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			if !context.stopRequested() {
+				t.Error("closed stop channel was not observed")
+			}
+		}()
+	}
+	workers.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("observer notifications = %d, want 1", got)
+	}
+}
+
+func TestStopObservationWithNilObserver(t *testing.T) {
+	context := newExecutionContext(nil, false)
+	if context.stopRequested() {
+		t.Fatal("nil stop channel reported a request")
+	}
+	stop := make(chan struct{})
+	close(stop)
+	context.stop = stop
+	if !context.stopRequested() || !context.stopRequested() {
+		t.Fatal("nil observer prevented latching a stop request")
+	}
+}
+
+func TestStopObserverPanicDoesNotSuppressStop(t *testing.T) {
+	stop := make(chan struct{})
+	close(stop)
+	context := newExecutionContext(nil, false)
+	context.stop = stop
+	calls := 0
+	context.onStopObserved = func() {
+		calls++
+		panic("observer failed")
+	}
+	if !context.stopRequested() || !context.stopRequested() {
+		t.Fatal("observer panic suppressed the stop request")
+	}
+	_, err := context.result()
+	if calls != 1 || err == nil || !strings.Contains(err.Error(), "BOF stop observer panic: observer failed") {
+		t.Fatalf("result = %v, observer calls = %d; want panic error and one call", err, calls)
 	}
 }

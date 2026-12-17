@@ -1,5 +1,7 @@
 // Package bof loads and executes native Beacon Object Files from memory.
 // Consumers opt in to BOF support by importing this package.
+// NewRunner provides background jobs with owned images, bounded output,
+// cooperative stop requests, and explicit lifecycle management.
 package bof
 
 import (

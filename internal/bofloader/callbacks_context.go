@@ -35,14 +35,15 @@ func activeExecutionContext() *executionContext {
 }
 
 type executionContext struct {
-	mu          sync.Mutex
-	outputs     []Output
-	errors      []error
-	allocations map[uintptr][]byte
-	emit        func(Output)
-	capture     bool
-	stop        <-chan struct{}
-	stopSeen    atomic.Bool
+	mu             sync.Mutex
+	outputs        []Output
+	errors         []error
+	allocations    map[uintptr][]byte
+	emit           func(Output)
+	capture        bool
+	stop           <-chan struct{}
+	stopSeen       atomic.Bool
+	onStopObserved func()
 }
 
 func newExecutionContext(emit func(Output), capture bool) *executionContext {
@@ -58,7 +59,18 @@ func (context *executionContext) stopRequested() bool {
 	}
 	select {
 	case <-context.stop:
-		context.stopSeen.Store(true)
+		if context.stopSeen.CompareAndSwap(false, true) && context.onStopObserved != nil {
+			// Do not hold context locks while calling the observer, and do not
+			// let an observer panic cross the native stack or suppress this poll.
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						context.addError(fmt.Errorf("BOF stop observer panic: %v", recovered))
+					}
+				}()
+				context.onStopObserved()
+			}()
+		}
 		return true
 	default:
 		return false

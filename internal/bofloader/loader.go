@@ -480,24 +480,32 @@ func mappedSectionAlignment(section objectSection, pageSize uint64) (uint64, err
 }
 
 func (loader *Loader) Execute(args []byte) ([]Output, error) {
-	return loader.execute(args, nil, true, nil)
+	return loader.execute(args, nil, true, nil, nil)
 }
 
 // ExecuteWithOutput sends each owned output record to emit before the native
 // entry point returns. It does not retain the records in the execution context.
 func (loader *Loader) ExecuteWithOutput(args []byte, emit func(Output)) error {
-	_, err := loader.execute(args, emit, false, nil)
+	_, err := loader.execute(args, emit, false, nil, nil)
 	return err
 }
 
 // ExecuteWithOptions streams records and makes a stop request visible to BOFs
 // that import ReflektorShouldStop. It waits for the native entry to return.
 func (loader *Loader) ExecuteWithOptions(args []byte, emit func(Output), stop <-chan struct{}) error {
-	_, err := loader.execute(args, emit, false, stop)
+	_, err := loader.execute(args, emit, false, stop, nil)
 	return err
 }
 
-func (loader *Loader) execute(args []byte, emit func(Output), capture bool, stop <-chan struct{}) ([]Output, error) {
+// ExecuteWithObservation additionally reports the first ReflektorShouldStop
+// poll that observes a stop request. Merely requesting a stop does not notify
+// onStopObserved. The observer runs synchronously and should return promptly.
+func (loader *Loader) ExecuteWithObservation(args []byte, emit func(Output), stop <-chan struct{}, onStopObserved func()) error {
+	_, err := loader.execute(args, emit, false, stop, onStopObserved)
+	return err
+}
+
+func (loader *Loader) execute(args []byte, emit func(Output), capture bool, stop <-chan struct{}, onStopObserved func()) ([]Output, error) {
 	loader.mu.RLock()
 	defer loader.mu.RUnlock()
 	if loader.closing || loader.closed || loader.region == nil || loader.entry == 0 {
@@ -516,6 +524,7 @@ func (loader *Loader) execute(args []byte, emit func(Output), capture bool, stop
 
 	context := newExecutionContext(emit, capture)
 	context.stop = stop
+	context.onStopObserved = onStopObserved
 	unregister, err := registerExecutionContext(context)
 	if err != nil {
 		return nil, err
