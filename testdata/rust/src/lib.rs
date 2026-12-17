@@ -24,7 +24,8 @@ pub extern "C" fn StartW() {
 }
 
 fn request_and_record() {
-    let result = platform::get_example_com();
+    let mut error_detail = [0u8; 64];
+    let result = platform::get_example_com(&mut error_detail);
     platform::write_marker(match result {
         Ok(()) => MARKER_OK,
         Err(stage) => stage,
@@ -120,9 +121,14 @@ mod platform {
     const CURLOPT_FOLLOWLOCATION: c_uint = 52;
     const CURLOPT_CONNECTTIMEOUT: c_uint = 78;
     const CURLOPT_NOSIGNAL: c_uint = 99;
+    const CURLOPT_CAINFO: c_uint = 10_065;
+    const CURLOPT_NOPROXY: c_uint = 10_177;
     const CURLINFO_RESPONSE_CODE: c_uint = 0x20_0002;
 
     static URL: &[u8] = b"https://example.com/\0";
+    static URL_ENV: &[u8] = b"REFLEKTOR_HTTP_URL\0";
+    static CA_ENV: &[u8] = b"REFLEKTOR_HTTP_CA\0";
+    static NO_PROXY: &[u8] = b"*\0";
     static USER_AGENT: &[u8] = b"reflektor-rust-fixture/1.0\0";
     static MARKER_ENV: &[u8] = b"REFLEKTOR_MARKER\0";
     static DEFAULT_MARKER: &[u8] = b"/tmp/reflektor_rust_marker.txt\0";
@@ -166,7 +172,7 @@ mod platform {
         total
     }
 
-    pub fn get_example_com() -> Result<(), &'static [u8]> {
+    pub fn get_example_com(error_detail: &mut [u8; 64]) -> Result<(), &[u8]> {
         // SAFETY: every pointer passed to libcurl remains live until the easy
         // handle is cleaned up, and all option values match libcurl's C ABI.
         unsafe {
@@ -181,7 +187,26 @@ mod platform {
 
             let mut body_bytes = 0usize;
             let callback = count_body as *const () as *const c_void;
-            let options_ok = curl_easy_setopt(handle, CURLOPT_URL, URL.as_ptr()) == CURLE_OK
+            let configured_url = getenv(URL_ENV.as_ptr().cast::<c_char>());
+            let configured_ca = getenv(CA_ENV.as_ptr().cast::<c_char>());
+            let local_fixture = !configured_url.is_null() && *configured_url != 0;
+            let custom_ca = !configured_ca.is_null() && *configured_ca != 0;
+            // Overrides are a pair: integration tests supply a local HTTPS
+            // endpoint and its trust anchor without disabling TLS validation.
+            if local_fixture != custom_ca {
+                curl_easy_cleanup(handle);
+                return Err(b"error:incomplete-https-config");
+            }
+            let url = if local_fixture {
+                configured_url.cast_const()
+            } else {
+                URL.as_ptr().cast::<c_char>()
+            };
+            let options_ok = curl_easy_setopt(handle, CURLOPT_URL, url) == CURLE_OK
+                && (!local_fixture
+                    || (curl_easy_setopt(handle, CURLOPT_CAINFO, configured_ca) == CURLE_OK
+                        && curl_easy_setopt(handle, CURLOPT_NOPROXY, NO_PROXY.as_ptr())
+                            == CURLE_OK))
                 && curl_easy_setopt(handle, CURLOPT_USERAGENT, USER_AGENT.as_ptr()) == CURLE_OK
                 && curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1 as c_long) == CURLE_OK
                 && curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10 as c_long) == CURLE_OK
@@ -198,9 +223,24 @@ mod platform {
                 return Err(b"error:curl-setopt");
             }
 
-            if curl_easy_perform(handle) != CURLE_OK {
+            let perform_result = curl_easy_perform(handle);
+            if perform_result != CURLE_OK {
                 curl_easy_cleanup(handle);
-                return Err(b"error:curl-perform");
+                let prefix = b"error:curl-perform:";
+                error_detail[..prefix.len()].copy_from_slice(prefix);
+                let mut number = perform_result as u32;
+                let mut start = error_detail.len();
+                loop {
+                    start -= 1;
+                    error_detail[start] = b'0' + (number % 10) as u8;
+                    number /= 10;
+                    if number == 0 {
+                        break;
+                    }
+                }
+                let digits = error_detail.len() - start;
+                error_detail.copy_within(start.., prefix.len());
+                return Err(&error_detail[..prefix.len() + digits]);
             }
 
             let mut status = 0 as c_long;
@@ -363,7 +403,7 @@ mod platform {
         fn CloseHandle(handle: Handle) -> Bool;
     }
 
-    pub fn get_example_com() -> Result<(), &'static [u8]> {
+    pub fn get_example_com(_error_detail: &mut [u8; 64]) -> Result<(), &[u8]> {
         // SAFETY: all WinHTTP handles are checked before use and closed on every
         // exit path; string pointers refer to static NUL-terminated UTF-16 data.
         unsafe {

@@ -5,15 +5,57 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"debug/pe"
+	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 const rustHTTPMarker = "ok:200"
+
+// Darwin loader tests exercise libcurl and TLS without relying on an external
+// website, DNS, or the runner's system trust store. Other platforms retain their
+// existing fixture configuration.
+func configureDarwinRustHTTPSFixture(t *testing.T) func() {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return func() {}
+	}
+
+	// Register directory cleanup before server cleanup so the trust anchor stays
+	// available until all server connections have closed.
+	directory := t.TempDir()
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.Method != http.MethodGet || r.URL.Path != "/" {
+			http.Error(w, "expected HTTPS GET /", http.StatusBadRequest)
+			return
+		}
+		requests.Add(1)
+		_, _ = w.Write([]byte("reflektor HTTPS fixture\n"))
+	}))
+	t.Cleanup(server.Close)
+	certificatePath := filepath.Join(directory, "fixture-ca.pem")
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(certificatePath, certificate, 0o600); err != nil {
+		t.Fatalf("write Rust HTTPS fixture CA: %v", err)
+	}
+	t.Setenv("REFLEKTOR_HTTP_URL", server.URL+"/")
+	t.Setenv("REFLEKTOR_HTTP_CA", certificatePath)
+	return func() {
+		t.Helper()
+		if got := requests.Load(); got != 1 {
+			t.Fatalf("Rust fixture HTTPS GET count = %d, want 1", got)
+		}
+	}
+}
 
 func buildOneRustSharedLib(t *testing.T, outDir string, goos string, goarch string) string {
 	t.Helper()

@@ -49,6 +49,7 @@ func TestLoadGeneratedCSharedLibraryRecursiveMode(t *testing.T) {
 
 func TestLoadGeneratedRustSharedLibraryRecursiveMode(t *testing.T) {
 	requireRecursiveLoaderPlatform(t)
+	assertRequest := configureDarwinRustHTTPSFixture(t)
 	outDir := newRustBuildDir(t)
 	libraryPath := buildOneRustSharedLib(t, outDir, runtime.GOOS, runtime.GOARCH)
 	markerPath := filepath.Join(t.TempDir(), "reflektor_recursive_rust_marker.txt")
@@ -63,6 +64,7 @@ func TestLoadGeneratedRustSharedLibraryRecursiveMode(t *testing.T) {
 		t.Fatalf("CallExport(StartW): %v", err)
 	}
 	assertRustHTTPMarker(t, markerPath)
+	assertRequest()
 }
 
 const windowsRecursiveFallbackMarker = `C:\Windows\Temp\reflektor_marker.txt`

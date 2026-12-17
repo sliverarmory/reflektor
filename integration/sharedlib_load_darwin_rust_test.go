@@ -11,6 +11,7 @@ import (
 )
 
 func TestLoadGeneratedRustHTTPSharedLibrary(t *testing.T) {
+	assertRequest := configureDarwinRustHTTPSFixture(t)
 	outDir := newRustBuildDir(t)
 	dylibPath := buildOneRustSharedLib(t, outDir, "darwin", runtime.GOARCH)
 	markerPath := filepath.Join(t.TempDir(), "reflektor_rust_http_marker.txt")
@@ -28,4 +29,5 @@ func TestLoadGeneratedRustHTTPSharedLibrary(t *testing.T) {
 	}
 
 	assertRustHTTPMarker(t, markerPath)
+	assertRequest()
 }
