@@ -888,7 +888,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 		uintptr(unsafe.Pointer(fileid)),
 	)
 	runtime.KeepAlive(entryName)
-	if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {
+	if diagnosticsReady && callBool1(diagnosticsHasError, uintptr(diag)) {
 		msg := diagnosticsMessage(diag, diagnosticsErrorMessage)
 		if msg != "" {
 			setDarwinLoaderDetail(fmt.Sprintf("JustInTimeLoader::make returned diagnostics error: %s", msg))
@@ -920,7 +920,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 			uintptr(unsafe.Pointer(fileid)),
 		)
 		runtime.KeepAlive(dependencyName)
-		if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {
+		if diagnosticsReady && callBool1(diagnosticsHasError, uintptr(diag)) {
 			message := diagnosticsMessage(diag, diagnosticsErrorMessage)
 			if message != "" {
 				setDarwinLoaderDetail(fmt.Sprintf("JustInTimeLoader::make(%q) returned diagnostics error: %s", dependency.path, message))
@@ -961,7 +961,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 		call1(diagnosticsClearError, uintptr(diag))
 	}
 	call4(loadDependents, topLoader, uintptr(diag), apis, uintptr(unsafe.Pointer(depOptions)))
-	if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {
+	if diagnosticsReady && callBool1(diagnosticsHasError, uintptr(diag)) {
 		if msg := diagnosticsMessage(diag, diagnosticsErrorMessage); msg != "" {
 			setDarwinLoaderDetail(fmt.Sprintf("Loader::loadDependents reported diagnostics error: %s", msg))
 		} else {
@@ -977,7 +977,7 @@ func memmodLoader(bufferRO []byte, recursive *darwinRecursivePlan, loadedRoot *d
 			ldr := loadedElement(loaded, startLoaderCount+i)
 			call6(applyFixups, ldr, uintptr(diag), apis, uintptr(unsafe.Pointer(&dcd)), 1, 0)
 		}
-		if diagnosticsReady && call1(diagnosticsHasError, uintptr(diag)) != 0 {
+		if diagnosticsReady && callBool1(diagnosticsHasError, uintptr(diag)) {
 			if msg := diagnosticsMessage(diag, diagnosticsErrorMessage); msg != "" {
 				setDarwinLoaderDetail(fmt.Sprintf("Loader::applyFixups reported diagnostics error: %s", msg))
 			} else {

@@ -38,6 +38,12 @@ func call1(fn, a0 uintptr) uintptr {
 	return call10(fn, a0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 }
 
+func callBool1(fn, a0 uintptr) bool {
+	// C++ bool defines only the low byte of the integer return register.
+	// In particular, dyld's x86_64 Diagnostics::hasError only writes AL.
+	return uint8(call1(fn, a0)) != 0
+}
+
 func call2(fn, a0, a1 uintptr) uintptr {
 	return call10(fn, a0, a1, 0, 0, 0, 0, 0, 0, 0, 0)
 }

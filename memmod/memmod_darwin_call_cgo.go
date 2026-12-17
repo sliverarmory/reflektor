@@ -4,6 +4,7 @@ package memmod
 
 /*
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -18,11 +19,16 @@ typedef uintptr_t (*reflektor_fn9_t)(
 );
 
 typedef void (*reflektor_void_fn0_t)(void);
+typedef bool (*reflektor_bool_fn1_t)(uintptr_t);
 typedef void *(*reflektor_dlopen_fn_t)(const char *, int);
 typedef const char *(*reflektor_dlerror_fn_t)(void);
 
 static void reflektor_call_void0(uintptr_t fn) {
 	((reflektor_void_fn0_t)fn)();
+}
+
+static bool reflektor_call_bool1(uintptr_t fn, uintptr_t a0) {
+	return ((reflektor_bool_fn1_t)fn)(a0);
 }
 
 static uintptr_t reflektor_call_dlopen(uintptr_t fn, uintptr_t name, int flags) {
@@ -115,6 +121,12 @@ func call0(fn uintptr) uintptr {
 
 func call1(fn, a0 uintptr) uintptr {
 	return call10(fn, a0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+func callBool1(fn, a0 uintptr) bool {
+	// Use the declared return type so undefined upper register bits cannot
+	// turn a false Diagnostics::hasError result into a loader failure.
+	return bool(C.reflektor_call_bool1(C.uintptr_t(fn), C.uintptr_t(a0)))
 }
 
 func call2(fn, a0, a1 uintptr) uintptr {

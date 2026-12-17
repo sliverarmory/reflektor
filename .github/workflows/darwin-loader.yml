@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           for cgo in 0 1; do
             CGO_ENABLED="${cgo}" go test ./memmod -run '^TestDarwinJIT' -count=1 -v -timeout=5m 2>&1 | tee "darwin-loader-abi-cgo${cgo}.log"
-            for test_name in TestDarwinJITMakeKnownSignatures TestDarwinJITMakeRejectsUnknownSignatures TestDarwinJITMakePrefersMappedImage; do
+            for test_name in TestDarwinJITMakeKnownSignatures TestDarwinJITMakeRejectsUnknownSignatures TestDarwinJITMakePrefersMappedImage TestDarwinJITDiagnosticsBoolReturn; do
               if ! grep -Fq -- "--- PASS: ${test_name} " "darwin-loader-abi-cgo${cgo}.log"; then
                 echo "Required dyld ABI regression test did not pass with CGO_ENABLED=${cgo}: ${test_name}"
                 exit 1

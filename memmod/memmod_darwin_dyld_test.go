@@ -107,6 +107,57 @@ func TestDarwinJITMakePrefersMappedImage(t *testing.T) {
 	}
 }
 
+func TestDarwinJITDiagnosticsBoolReturn(t *testing.T) {
+	// Diagnostics::hasError returns a C++ bool. Native code may leave unrelated
+	// bits above the return value set, so testing the whole uintptr is incorrect.
+	const source = `
+#include <stdint.h>
+#include <stdbool.h>
+
+__attribute__((naked)) bool probe_false(uintptr_t argument) {
+#if defined(__x86_64__)
+    __asm__("movabsq $0x0102030405060700, %rax\n\tretq");
+#else
+    __asm__("movz x0, #0x0102, lsl #48\n\tmovk x0, #0x0304, lsl #32\n\tret");
+#endif
+}
+
+__attribute__((naked)) bool probe_true(uintptr_t argument) {
+#if defined(__x86_64__)
+    __asm__("movabsq $0x0102030405060701, %rax\n\tretq");
+#else
+    __asm__("movz x0, #0x0102, lsl #48\n\tmovk x0, #0x0304, lsl #32\n\tmovk x0, #1\n\tret");
+#endif
+}
+`
+	path := buildDarwinJITProbeSource(t, source)
+	_, slide, values := mapDarwinJITProbe(t, path, false)
+	for _, test := range []struct {
+		symbol string
+		want   bool
+	}{
+		{symbol: "_probe_false", want: false},
+		{symbol: "_probe_true", want: true},
+	} {
+		t.Run(test.symbol, func(t *testing.T) {
+			value := values[test.symbol]
+			if value == 0 {
+				t.Fatalf("missing boolean return probe %s", test.symbol)
+			}
+			address := uintptr(value + slide)
+			// Verify that this fixture actually triggers the former false-positive
+			// condition rather than relying on an optimizer's register contents.
+			raw := call1(address, 0)
+			if raw>>32 == 0 || (uint8(raw) != 0) != test.want {
+				t.Fatalf("invalid boolean return probe value %#x", raw)
+			}
+			if got := callBool1(address, 0); got != test.want {
+				t.Fatalf("callBool1 = %t, want %t (raw return register %#x)", got, test.want, raw)
+			}
+		})
+	}
+}
+
 func buildDarwinJITProbe(t *testing.T, hasLayout bool, symbols ...string) string {
 	t.Helper()
 	var source strings.Builder
@@ -136,9 +187,14 @@ uintptr_t probe%d(%s) {
 }
 `, i, parameters, symbol, i, parameters, layoutCheck)
 	}
+	return buildDarwinJITProbeSource(t, source.String())
+}
+
+func buildDarwinJITProbeSource(t *testing.T, source string) string {
+	t.Helper()
 	directory := t.TempDir()
 	sourcePath := filepath.Join(directory, "jit_probe.c")
-	if err := os.WriteFile(sourcePath, []byte(source.String()), 0o600); err != nil {
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
 		t.Fatalf("write JIT ABI probe: %v", err)
 	}
 	path := filepath.Join(directory, "libjit_probe.dylib")
