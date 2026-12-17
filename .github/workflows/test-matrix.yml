@@ -648,6 +648,8 @@ jobs:
             TestLoadGeneratedGoSharedLibraryRecursiveMode \
             TestLoadGeneratedRustSharedLibraryRecursiveMode \
             TestLoadLibraryRecursiveDependencies \
+            TestWindowsRecursiveDelayImports \
+            TestWindowsRecursiveDelayImportRejectsLegacyDescriptor \
             TestCallExportWithArgs \
             TestBOFPackageDependencyGraphIsIsolated \
             TestNativePackageCallExport \
