@@ -352,10 +352,20 @@ func (module *Module) buildImportTable() error {
 	module.modules = make([]windows.Handle, 0, 16)
 	importDesc := (*IMAGE_IMPORT_DESCRIPTOR)(a2p(module.codeBase + uintptr(directory.VirtualAddress)))
 	for importDesc.Name != 0 {
-		handle, err := windows.LoadLibraryEx(windows.BytePtrToString((*byte)(a2p(module.codeBase+uintptr(importDesc.Name)))), 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
-		if err != nil {
-			return fmt.Errorf("Error loading module: %w", err)
+		dependencyName := windows.BytePtrToString((*byte)(a2p(module.codeBase + uintptr(importDesc.Name))))
+		// Prefer modules already mapped in the process: resolving them by
+		// walking the PEB avoids loader-lock activity, LdrList reference
+		// churn, and any GetProcAddress call on the IAT resolution path.
+		depBase, resident := pebModuleBase(dependencyName)
+		if !resident {
+			handle, err := windows.LoadLibraryEx(dependencyName, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+			if err != nil {
+				return fmt.Errorf("Error loading module: %w", err)
+			}
+			depBase = uintptr(handle)
+			module.modules = append(module.modules, handle)
 		}
+		var err error
 		var thunkRef, funcRef *uintptr
 		if importDesc.OriginalFirstThunk() != 0 {
 			thunkRef = (*uintptr)(a2p(module.codeBase + uintptr(importDesc.OriginalFirstThunk())))
@@ -367,19 +377,17 @@ func (module *Module) buildImportTable() error {
 		}
 		for *thunkRef != 0 {
 			if IMAGE_SNAP_BY_ORDINAL(*thunkRef) {
-				*funcRef, err = windows.GetProcAddressByOrdinal(handle, IMAGE_ORDINAL(*thunkRef))
+				*funcRef, err = resolveExportByOrdinal(depBase, uint16(IMAGE_ORDINAL(*thunkRef)), make(map[string]struct{}))
 			} else {
 				thunkData := (*IMAGE_IMPORT_BY_NAME)(a2p(module.codeBase + *thunkRef))
-				*funcRef, err = windows.GetProcAddress(handle, windows.BytePtrToString(&thunkData.Name[0]))
+				*funcRef, err = resolveExportByName(depBase, windows.BytePtrToString(&thunkData.Name[0]), make(map[string]struct{}))
 			}
 			if err != nil {
-				windows.FreeLibrary(handle)
 				return fmt.Errorf("Error getting function address: %w", err)
 			}
 			thunkRef = (*uintptr)(a2p(uintptr(unsafe.Pointer(thunkRef)) + unsafe.Sizeof(*thunkRef)))
 			funcRef = (*uintptr)(a2p(uintptr(unsafe.Pointer(funcRef)) + unsafe.Sizeof(*funcRef)))
 		}
-		module.modules = append(module.modules, handle)
 		importDesc = (*IMAGE_IMPORT_DESCRIPTOR)(a2p(uintptr(unsafe.Pointer(importDesc)) + unsafe.Sizeof(*importDesc)))
 	}
 	return nil
