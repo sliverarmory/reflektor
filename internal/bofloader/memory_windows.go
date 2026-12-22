@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/sliverarmory/reflektor/memmod"
+	"github.com/sliverarmory/reflektor/internal/pebwalk"
 	"golang.org/x/sys/windows"
 )
 
@@ -80,7 +80,7 @@ func (region *memoryRegion) flushInstructionCache(offset, length int) error {
 		return err
 	}
 	flushInstructionCacheOnce.Do(func() {
-		base, resident := memmod.PEBModuleBase("kernel32.dll")
+		base, resident := pebwalk.PEBModuleBase("kernel32.dll")
 		if !resident {
 			handle, err := windows.LoadLibraryEx("kernel32.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 			if err != nil {
@@ -90,7 +90,7 @@ func (region *memoryRegion) flushInstructionCache(offset, length int) error {
 			base = uintptr(handle)
 			defer windows.FreeLibrary(handle)
 		}
-		address, err := memmod.ResolveExportByName(base, "FlushInstructionCache", make(map[string]struct{}))
+		address, err := pebwalk.ResolveExportByName(base, "FlushInstructionCache", make(map[string]struct{}))
 		if err != nil {
 			flushInstructionCacheErr = err
 			return
