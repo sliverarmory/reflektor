@@ -20,12 +20,12 @@ import (
 
 const rustHTTPMarker = "ok:200"
 
-// Darwin loader tests exercise libcurl and TLS without relying on an external
+// Darwin and Linux loader tests exercise libcurl and TLS without relying on an external
 // website, DNS, or the runner's system trust store. Other platforms retain their
 // existing fixture configuration.
-func configureDarwinRustHTTPSFixture(t *testing.T) func() {
+func configureRustHTTPSFixture(t *testing.T) func() {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return func() {}
 	}
 
