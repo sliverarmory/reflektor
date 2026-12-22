@@ -4,6 +4,8 @@
 !reflektor.go
 !cli/
 !cli/**
+!internal/
+!internal/**
 !memmod/
 !memmod/**
 !sliver-e2e-checkout/
