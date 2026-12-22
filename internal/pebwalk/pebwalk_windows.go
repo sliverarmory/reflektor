@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-
-
 type IMAGE_FILE_HEADER struct {
 	Machine              uint16
 	NumberOfSections     uint16
@@ -29,40 +27,6 @@ type IMAGE_DATA_DIRECTORY struct {
 	Size           uint32
 }
 
-type IMAGE_OPTIONAL_HEADER struct {
-	Magic                       uint16
-	MajorLinkerVersion         uint8
-	MinorLinkerVersion         uint8
-	SizeOfCode                 uint32
-	SizeOfInitializedData      uint32
-	SizeOfUninitializedData    uint32
-	AddressOfEntryPoint        uint32
-	BaseOfCode                 uint32
-	BaseOfData                 uint32 // PE32 only; overlaps ImageBase on PE32+ but is unused for exports.
-	ImageBase                  uint64
-	SectionAlignment           uint32
-	FileAlignment              uint32
-	MajorOperatingSystemVersion uint16
-	MinorOperatingSystemVersion uint16
-	MajorImageVersion          uint16
-	MinorImageVersion          uint16
-	MajorSubsystemVersion      uint16
-	MinorSubsystemVersion      uint16
-	Win32VersionValue          uint32
-	SizeOfImage                uint32
-	SizeOfHeaders              uint32
-	CheckSum                   uint32
-	Subsystem                  uint16
-	DllCharacteristics         uint16
-	SizeOfStackReserve         uint64
-	SizeOfStackCommit          uint64
-	SizeOfHeapReserve          uint64
-	SizeOfHeapCommit           uint64
-	LoaderFlags                uint32
-	NumberOfRvaAndSizes        uint32
-	DataDirectory              [16]IMAGE_DATA_DIRECTORY
-}
-
 type IMAGE_NT_HEADERS struct {
 	Signature      uint32
 	FileHeader     IMAGE_FILE_HEADER
@@ -70,30 +34,30 @@ type IMAGE_NT_HEADERS struct {
 }
 
 type IMAGE_DOS_HEADER struct {
-	E_magic                     uint16
-	E_cblp                      uint16
-	E_cp                        uint16
-	E_crlc                      uint16
-	E_cparhdr                   uint16
-	E_minalloc                  uint16
-	E_maxalloc                  uint16
-	E_ss                        uint16
-	E_sp                        uint16
-	E_csum                      uint16
-	E_ip                        uint16
-	E_cs                        uint16
-	E_lfarlc                    uint16
-	E_ovno                      uint16
-	E_res                       [4]uint16
-	E_oemid                     uint16
-	E_oeminfo                   uint16
-	E_res2                      [10]uint16
-	E_lfanew                    int32
+	E_magic    uint16
+	E_cblp     uint16
+	E_cp       uint16
+	E_crlc     uint16
+	E_cparhdr  uint16
+	E_minalloc uint16
+	E_maxalloc uint16
+	E_ss       uint16
+	E_sp       uint16
+	E_csum     uint16
+	E_ip       uint16
+	E_cs       uint16
+	E_lfarlc   uint16
+	E_ovno     uint16
+	E_res      [4]uint16
+	E_oemid    uint16
+	E_oeminfo  uint16
+	E_res2     [10]uint16
+	E_lfanew   int32
 }
 
 const (
-	IMAGE_DOS_SIGNATURE    = 0x5A4D
-	IMAGE_NT_SIGNATURE     = 0x00004550
+	IMAGE_DOS_SIGNATURE          = 0x5A4D
+	IMAGE_NT_SIGNATURE           = 0x00004550
 	IMAGE_DIRECTORY_ENTRY_EXPORT = 0
 )
 
@@ -106,7 +70,7 @@ type IMAGE_EXPORT_DIRECTORY struct {
 	Base                  uint32
 	NumberOfFunctions     uint32
 	NumberOfNames         uint32
-	AddressOfFunctions   uint32
+	AddressOfFunctions    uint32
 	AddressOfNames        uint32
 	AddressOfNameOrdinals uint32
 }
@@ -206,7 +170,7 @@ func ResolveExportByName(moduleBase uintptr, name string, chain map[string]struc
 	names := (*uint32)(addrToPtr(moduleBase + uintptr(exports.AddressOfNames)))
 	for i := uint32(0); i < exports.NumberOfNames; i++ {
 		nameRva := *(*uint32)(unsafe.Add(unsafe.Pointer(names), 4*int(i)))
-		if ExportNameHash((*byte)(addrToPtr(moduleBase + uintptr(nameRva)))) != wanted {
+		if ExportNameHash((*byte)(addrToPtr(moduleBase+uintptr(nameRva)))) != wanted {
 			continue
 		}
 		ordinals := (*uint16)(addrToPtr(moduleBase + uintptr(exports.AddressOfNameOrdinals)))
@@ -286,7 +250,6 @@ func exportDirectory(moduleBase uintptr) (*IMAGE_EXPORT_DIRECTORY, error) {
 	}
 	return (*IMAGE_EXPORT_DIRECTORY)(addrToPtr(moduleBase + uintptr(rva))), nil
 }
-
 
 func addrToPtr(addr uintptr) unsafe.Pointer { return unsafe.Pointer(addr) }
 
