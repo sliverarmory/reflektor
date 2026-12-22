@@ -760,6 +760,32 @@ func (module *Module) wipeHeaders() {
 	module.headersWiped = true
 }
 
+// wipeImage zeroes the mapped image so plaintext PE bytes do not remain in
+// freed pages. Page protections are relaxed for the write and not restored,
+// since the region is released immediately afterwards.
+func (module *Module) wipeImage() {
+	if module.headers == nil || module.codeBase == 0 {
+		return
+	}
+	size := uintptr(module.headers.OptionalHeader.SizeOfImage)
+	if size == 0 {
+		return
+	}
+	var oldProtect uint32
+	if err := windows.VirtualProtect(module.codeBase, size, windows.PAGE_READWRITE, &oldProtect); err != nil {
+		// Region may already be partially decommitted; wipe what we can of
+		// the committed range by ignoring protect failures on individual pages
+		// is not attempted here. A failed relax means we skip the wipe
+		// rather than fault inside Free.
+		return
+	}
+	var zero []byte
+	unsafeSlice(unsafe.Pointer(&zero), a2p(module.codeBase), int(size))
+	for i := range zero {
+		zero[i] = 0
+	}
+}
+
 // Free releases module resources. Started Go runtime images remain pinned.
 func (module *Module) Free() {
 	if module.recursive != nil && module.recursive.freed {
@@ -810,8 +836,12 @@ func (module *Module) freeSelf() {
 		module.recursiveRange = false
 	}
 	if module.codeBase != 0 {
+		// Wipe the mapped image before release so plaintext PE bytes do not
+		// linger in freed pages for memory scanners.
+		module.wipeImage()
 		windows.VirtualFree(module.codeBase, 0, windows.MEM_RELEASE)
 		module.codeBase = 0
+		module.headers = nil
 	}
 	if module.blockedMemory != nil {
 		module.blockedMemory.free()
