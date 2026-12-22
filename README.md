@@ -24,6 +24,16 @@ separately because it can cover a host without implying shared-library parity.
 | Linux | `386`, `amd64`, `arm64`, `ppc64le`, `riscv64`; ARMv7 hard-float (`GOARM=7`) | ELF (`.so`) | Supported | Pure Go in-memory ELF loader (maps PT_LOAD segments, applies relocations, resolves externals from runtime modules/`dlsym`); no `memfd`, no `/dev/shm`, no temp-file disk writes. ARMv7, ppc64le, and riscv64 receive QEMU runtime proof. |
 | Other | - | - | Unsupported | Returns an explicit unsupported-platform error. |
 
+Linux loader images use owner-only System V shared-memory segments. Their VMAs
+retain `/SYSV...` backing in `/proc/self/maps`, including executable pages after
+relocation. The segments initially attach writable and non-executable, and are
+marked for removal immediately after attachment so the kernel frees them on the
+last detach, including process exit. This preserves the no-`memfd`, no-`/dev/shm`,
+and no-file-write properties. System V IPC must be available; allocation failures
+return an error without falling back to anonymous VMAs.
+The `386` and `ppc64le` backends require Linux 5.1 or newer for the direct System V
+IPC syscalls used by `x/sys/unix`.
+
 The machine-readable [platform capability manifest](platform-support.json)
 lists every non-Wasm `go tool dist list` target and records BOF format,
 endianness, CGO requirements, shared-library surfaces, Go `c-shared`
@@ -375,6 +385,10 @@ TLS client.
 
 Linux cross-architecture Docker/QEMU harnesses:
 
+- Image-mapping regressions and standalone library/CLI E2E:
+  `testdata/docker/run-linux-memory-tests.sh` (both CGO modes, generated BOFs,
+  C/Rust shared libraries, and cgo-enabled Go shared libraries; no external
+  BOF corpus required).
 - Shared-library matrix: `testdata/docker/linux-memmod.Dockerfile` and
   `testdata/docker/run-linux-memmod-matrix.sh`
 - ARMv7 BOFs and shared libraries: `testdata/docker/linux-bof.Dockerfile` and
@@ -383,6 +397,18 @@ Linux cross-architecture Docker/QEMU harnesses:
   `testdata/docker/run-linux-riscv64-bof-tests.sh`
 - PPC64LE BOFs and shared libraries: `testdata/docker/linux-ppc64le-bof.Dockerfile` and
   `testdata/docker/run-linux-ppc64le-bof-tests.sh`
+
+Run the memory-allocation suite locally, for example on Linux/arm64:
+
+```bash
+docker build --platform linux/arm64 -f testdata/docker/linux-memmod.Dockerfile -t reflektor-memory-tests .
+docker run --rm --platform linux/arm64 -v "$PWD:/workspace:ro" reflektor-memory-tests \
+  bash /workspace/testdata/docker/run-linux-memory-tests.sh
+```
+
+The same Dockerfile and test script support `linux/amd64` and `linux/386`.
+The regressions inspect the actual image VMAs in `/proc/self/maps`, verify page
+permissions, and check that close removes both mappings and their IPC segments.
 
 FreeBSD `amd64` and `arm64` use `testdata/freebsd/run-freebsd-tests.sh` inside
 FreeBSD 15.1 QEMU guests. The harness validates BOF plus C/Rust root, `native`,

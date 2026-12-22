@@ -8,6 +8,7 @@ import (
 	"os"
 	"unsafe"
 
+	"github.com/sliverarmory/reflektor/internal/imagemap"
 	"golang.org/x/sys/unix"
 )
 
@@ -19,12 +20,12 @@ func allocateMemory(size int) (*memoryRegion, error) {
 	if size <= 0 || size > maxImageSize {
 		return nil, fmt.Errorf("invalid allocation size %d", size)
 	}
-	data, err := unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	data, err := imagemap.Allocate(size)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) != size {
-		_ = unix.Munmap(data)
+		_ = imagemap.Free(data)
 		return nil, fmt.Errorf("mmap returned %d bytes, want %d", len(data), size)
 	}
 	return &memoryRegion{data: data}, nil
@@ -63,7 +64,7 @@ func (region *memoryRegion) close() error {
 		return nil
 	}
 	data := region.data
-	if err := unix.Munmap(data); err != nil {
+	if err := imagemap.Free(data); err != nil {
 		return err
 	}
 	region.data = nil
