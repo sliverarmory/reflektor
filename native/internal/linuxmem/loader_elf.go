@@ -21,6 +21,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/sliverarmory/reflektor/internal/imagemap"
 	"github.com/sliverarmory/reflektor/native/internal/rejection"
 	"golang.org/x/sys/unix"
 )
@@ -154,7 +155,7 @@ func LoadLibrary(data []byte) (*Module, error) {
 	cleanup := true
 	defer func() {
 		if cleanup && len(mapped.mapping) != 0 {
-			_ = unix.Munmap(mapped.mapping)
+			_ = imagemap.Free(mapped.mapping)
 		}
 	}()
 
@@ -223,7 +224,7 @@ func (module *Module) Free() {
 		_ = callExportFunction(finalizer)
 	}
 	if len(mapping) != 0 {
-		_ = unix.Munmap(mapping)
+		_ = imagemap.Free(mapping)
 	}
 	closeDlopenHandles(dynamicAPI, closeDlopenHandle, ownedDlopen)
 }
@@ -372,7 +373,7 @@ func mapELFImage(raw []byte, f *elf.File) (mappedELF, error) {
 		return mappedELF{}, err
 	}
 
-	mapping, err := unix.Mmap(-1, 0, mapLen, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	mapping, err := imagemap.Allocate(mapLen)
 	if err != nil {
 		return mappedELF{}, fmt.Errorf("mmap ELF image: %w", err)
 	}
@@ -386,12 +387,12 @@ func mapELFImage(raw []byte, f *elf.File) (mappedELF, error) {
 			continue
 		}
 		if p.Off > uint64(len(raw)) || p.Filesz > uint64(len(raw))-p.Off {
-			_ = unix.Munmap(mapping)
+			_ = imagemap.Free(mapping)
 			return mappedELF{}, fmt.Errorf("segment file range out of bounds off=%#x filesz=%#x", p.Off, p.Filesz)
 		}
 		dstLen, err := u64ToInt(p.Filesz)
 		if err != nil {
-			_ = unix.Munmap(mapping)
+			_ = imagemap.Free(mapping)
 			return mappedELF{}, err
 		}
 		dst := unsafe.Slice((*byte)(unsafe.Pointer(loadBias+uintptr(p.Vaddr))), dstLen)

@@ -13,7 +13,7 @@ import (
 	"runtime"
 	"strings"
 
-	"golang.org/x/sys/unix"
+	"github.com/sliverarmory/reflektor/internal/imagemap"
 )
 
 const (
@@ -664,7 +664,7 @@ func (group *linuxRecursiveGroup) free() {
 	for index := len(group.initOrder) - 1; index >= 0; index-- {
 		node := group.initOrder[index]
 		if len(node.mapped.mapping) != 0 {
-			_ = unix.Munmap(node.mapped.mapping)
+			_ = imagemap.Free(node.mapped.mapping)
 			node.mapped.mapping = nil
 		}
 		if node.tlsSlotReserved {
