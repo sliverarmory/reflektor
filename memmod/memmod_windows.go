@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/sliverarmory/reflektor/internal/pebwalk"
 	"golang.org/x/sys/windows"
 )
 
@@ -352,10 +353,20 @@ func (module *Module) buildImportTable() error {
 	module.modules = make([]windows.Handle, 0, 16)
 	importDesc := (*IMAGE_IMPORT_DESCRIPTOR)(a2p(module.codeBase + uintptr(directory.VirtualAddress)))
 	for importDesc.Name != 0 {
-		handle, err := windows.LoadLibraryEx(windows.BytePtrToString((*byte)(a2p(module.codeBase+uintptr(importDesc.Name)))), 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
-		if err != nil {
-			return fmt.Errorf("Error loading module: %w", err)
+		dependencyName := windows.BytePtrToString((*byte)(a2p(module.codeBase + uintptr(importDesc.Name))))
+		// Prefer modules already mapped in the process: resolving them by
+		// walking the PEB avoids loader-lock activity, LdrList reference
+		// churn, and any GetProcAddress call on the IAT resolution path.
+		depBase, resident := pebwalk.PEBModuleBase(dependencyName)
+		if !resident {
+			handle, err := windows.LoadLibraryEx(dependencyName, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+			if err != nil {
+				return fmt.Errorf("Error loading module: %w", err)
+			}
+			depBase = uintptr(handle)
+			module.modules = append(module.modules, handle)
 		}
+		var err error
 		var thunkRef, funcRef *uintptr
 		if importDesc.OriginalFirstThunk() != 0 {
 			thunkRef = (*uintptr)(a2p(module.codeBase + uintptr(importDesc.OriginalFirstThunk())))
@@ -367,19 +378,17 @@ func (module *Module) buildImportTable() error {
 		}
 		for *thunkRef != 0 {
 			if IMAGE_SNAP_BY_ORDINAL(*thunkRef) {
-				*funcRef, err = windows.GetProcAddressByOrdinal(handle, IMAGE_ORDINAL(*thunkRef))
+				*funcRef, err = pebwalk.ResolveExportByOrdinal(depBase, uint16(IMAGE_ORDINAL(*thunkRef)), make(map[string]struct{}))
 			} else {
 				thunkData := (*IMAGE_IMPORT_BY_NAME)(a2p(module.codeBase + *thunkRef))
-				*funcRef, err = windows.GetProcAddress(handle, windows.BytePtrToString(&thunkData.Name[0]))
+				*funcRef, err = pebwalk.ResolveExportByName(depBase, windows.BytePtrToString(&thunkData.Name[0]), make(map[string]struct{}))
 			}
 			if err != nil {
-				windows.FreeLibrary(handle)
 				return fmt.Errorf("Error getting function address: %w", err)
 			}
 			thunkRef = (*uintptr)(a2p(uintptr(unsafe.Pointer(thunkRef)) + unsafe.Sizeof(*thunkRef)))
 			funcRef = (*uintptr)(a2p(uintptr(unsafe.Pointer(funcRef)) + unsafe.Sizeof(*funcRef)))
 		}
-		module.modules = append(module.modules, handle)
 		importDesc = (*IMAGE_IMPORT_DESCRIPTOR)(a2p(uintptr(unsafe.Pointer(importDesc)) + unsafe.Sizeof(*importDesc)))
 	}
 	return nil
@@ -752,6 +761,32 @@ func (module *Module) wipeHeaders() {
 	module.headersWiped = true
 }
 
+// wipeImage zeroes the mapped image so plaintext PE bytes do not remain in
+// freed pages. Page protections are relaxed for the write and not restored,
+// since the region is released immediately afterwards.
+func (module *Module) wipeImage() {
+	if module.headers == nil || module.codeBase == 0 {
+		return
+	}
+	size := uintptr(module.headers.OptionalHeader.SizeOfImage)
+	if size == 0 {
+		return
+	}
+	var oldProtect uint32
+	if err := windows.VirtualProtect(module.codeBase, size, windows.PAGE_READWRITE, &oldProtect); err != nil {
+		// Region may already be partially decommitted; wipe what we can of
+		// the committed range by ignoring protect failures on individual pages
+		// is not attempted here. A failed relax means we skip the wipe
+		// rather than fault inside Free.
+		return
+	}
+	var zero []byte
+	unsafeSlice(unsafe.Pointer(&zero), a2p(module.codeBase), int(size))
+	for i := range zero {
+		zero[i] = 0
+	}
+}
+
 // Free releases module resources. Started Go runtime images remain pinned.
 func (module *Module) Free() {
 	if module.recursive != nil && module.recursive.freed {
@@ -802,8 +837,12 @@ func (module *Module) freeSelf() {
 		module.recursiveRange = false
 	}
 	if module.codeBase != 0 {
+		// Wipe the mapped image before release so plaintext PE bytes do not
+		// linger in freed pages for memory scanners.
+		module.wipeImage()
 		windows.VirtualFree(module.codeBase, 0, windows.MEM_RELEASE)
 		module.codeBase = 0
+		module.headers = nil
 	}
 	if module.blockedMemory != nil {
 		module.blockedMemory.free()

@@ -6,12 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"syscall"
 	"unsafe"
 
+	"github.com/sliverarmory/reflektor/internal/pebwalk"
 	"golang.org/x/sys/windows"
 )
 
-var flushInstructionCacheProc = windows.NewLazySystemDLL("kernel32.dll").NewProc("FlushInstructionCache")
+// flushInstructionCache is resolved at first use from the already-resident
+// kernel32.dll via the PEB walk and hash-based export lookup, so the BOF
+// loader never touches Go's lazy DLL machinery or GetProcAddress.
+var (
+	flushInstructionCacheOnce sync.Once
+	flushInstructionCache    uintptr
+	flushInstructionCacheErr error
+)
 
 type memoryRegion struct {
 	address uintptr
@@ -69,11 +79,29 @@ func (region *memoryRegion) flushInstructionCache(offset, length int) error {
 	if err := region.validateRange(offset, length); err != nil || length == 0 {
 		return err
 	}
-	process, err := windows.GetCurrentProcess()
-	if err != nil {
-		return err
+	flushInstructionCacheOnce.Do(func() {
+		base, resident := pebwalk.PEBModuleBase("kernel32.dll")
+		if !resident {
+			handle, err := windows.LoadLibraryEx("kernel32.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+			if err != nil {
+				flushInstructionCacheErr = err
+				return
+			}
+			base = uintptr(handle)
+			defer windows.FreeLibrary(handle)
+		}
+		address, err := pebwalk.ResolveExportByName(base, "FlushInstructionCache", make(map[string]struct{}))
+		if err != nil {
+			flushInstructionCacheErr = err
+			return
+		}
+		flushInstructionCache = address
+	})
+	if flushInstructionCacheErr != nil {
+		return flushInstructionCacheErr
 	}
-	result, _, callErr := flushInstructionCacheProc.Call(uintptr(process), region.address+uintptr(offset), uintptr(length))
+	// NtCurrentProcess pseudo-handle (-1) needs no handle lookup call.
+	result, _, callErr := syscall.Syscall(flushInstructionCache, 3, ^uintptr(0), region.address+uintptr(offset), uintptr(length))
 	if result == 0 {
 		return callErr
 	}
