@@ -524,8 +524,8 @@ func LoadLibrary(data []byte) (module *Module, err error) {
 
 // RegisterExceptionHandlers controls whether loaded images register their
 // exception tables via RtlAddFunctionTable. Registration is required for x64
-// SEH/C++ payloads to unwind correctly, but it also makes the module visible
-// in unwind data used by some scanners. Default is on for compatibility.
+// SEH/C++ payloads to unwind correctly, but it also records the module in
+// process unwind data. Default is on for compatibility.
 var RegisterExceptionHandlers = true
 
 // LoadLibraryDisallowingExceptionRegistration loads module image to memory
@@ -725,9 +725,9 @@ func loadLibrary(data []byte, buildImports func(*Module) error) (module *Module,
 		module.buildNameExports()
 	}
 
-	// All header-directory consumers have run. Wipe the PE headers from the
-	// mapped image so memory scanners cannot fingerprint the module by its
-	// MZ/PE magic, keeping a private Go-side snapshot for later lookups.
+	// All header-directory consumers have run. Clear the PE headers from the
+	// mapped image, keeping a private Go-side snapshot for later lookups so the
+	// loaded module no longer carries on-disk PE header bytes.
 	module.wipeHeaders()
 
 	return
@@ -837,8 +837,8 @@ func (module *Module) freeSelf() {
 		module.recursiveRange = false
 	}
 	if module.codeBase != 0 {
-		// Wipe the mapped image before release so plaintext PE bytes do not
-		// linger in freed pages for memory scanners.
+		// Zero the mapped image before release so plaintext PE bytes do not
+		// linger in freed pages.
 		module.wipeImage()
 		windows.VirtualFree(module.codeBase, 0, windows.MEM_RELEASE)
 		module.codeBase = 0
