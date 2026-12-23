@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"golang.org/x/sys/windows"
 )
 
 func TestParseExportForwarder(t *testing.T) {
@@ -119,11 +117,10 @@ func TestRecursiveResolverPrefersSystem32(t *testing.T) {
 	if readerCalled {
 		t.Fatal("dependency reader was called for a System32 module")
 	}
-	if dependency.handle == 0 || dependency.module != nil {
+	// kernel32.dll is always resident, so it must resolve via the PEB walk
+	// with no loader reference taken (handle 0) and no module mapping.
+	if dependency.base == 0 || dependency.handle != 0 || dependency.module != nil {
 		t.Fatalf("unexpected resolved dependency: %#v", dependency)
-	}
-	if err := windows.FreeLibrary(dependency.handle); err != nil {
-		t.Fatalf("FreeLibrary(kernel32.dll): %v", err)
 	}
 }
 

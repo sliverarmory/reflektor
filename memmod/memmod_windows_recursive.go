@@ -41,6 +41,10 @@ type recursiveLoadSession struct {
 }
 
 type recursiveImport struct {
+	// base is the in-process module address used for hash-based export
+	// resolution via the PEB; handle is nonzero only when the system
+	// loader mapped (and therefore owns a reference to) the dependency.
+	base   uintptr
 	handle windows.Handle
 	module *Module
 }
@@ -226,11 +230,14 @@ func (module *Module) buildImportTableRecursive() error {
 
 func (session *recursiveLoadSession) resolveImport(importer *Module, name string) (recursiveImport, error) {
 	if isWindowsSystemDependency(name) {
+		if base, resident := pebModuleBase(name); resident {
+			return recursiveImport{base: base}, nil
+		}
 		handle, err := windows.LoadLibraryEx(name, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
 		if err != nil {
 			return recursiveImport{}, fmt.Errorf("load system module %q: %w", name, err)
 		}
-		return recursiveImport{handle: handle}, nil
+		return recursiveImport{base: uintptr(handle), handle: handle}, nil
 	}
 
 	request := DependencyRequest{
@@ -247,7 +254,7 @@ func (session *recursiveLoadSession) resolveImport(importer *Module, name string
 		if systemErr != nil {
 			return recursiveImport{}, fmt.Errorf("read dependency %q: %w; System32 fallback: %v", name, err, systemErr)
 		}
-		return recursiveImport{handle: handle}, nil
+		return recursiveImport{base: uintptr(handle), handle: handle}, nil
 	}
 	if len(dependency.Data) == 0 {
 		return recursiveImport{}, errors.New("dependency reader returned an empty image")
@@ -264,16 +271,16 @@ func (session *recursiveLoadSession) resolveImport(importer *Module, name string
 }
 
 func (dependency recursiveImport) procAddressByName(name string, chain map[string]struct{}) (resolvedWindowsExport, error) {
-	if dependency.handle != 0 {
-		address, err := windows.GetProcAddress(dependency.handle, name)
+	if dependency.handle != 0 || dependency.base != 0 {
+		address, err := resolveExportByName(dependency.base, name, chain)
 		return resolvedWindowsExport{address: address}, err
 	}
 	return dependency.module.recursiveProcAddressByName(name, chain)
 }
 
 func (dependency recursiveImport) procAddressByOrdinal(ordinal uint16, chain map[string]struct{}) (resolvedWindowsExport, error) {
-	if dependency.handle != 0 {
-		address, err := windows.GetProcAddressByOrdinal(dependency.handle, uintptr(ordinal))
+	if dependency.handle != 0 || dependency.base != 0 {
+		address, err := resolveExportByOrdinal(dependency.base, ordinal, chain)
 		return resolvedWindowsExport{address: address}, err
 	}
 	return dependency.module.recursiveProcAddressByOrdinal(ordinal, chain)
