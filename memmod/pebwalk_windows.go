@@ -186,3 +186,16 @@ func exportDirectory(moduleBase uintptr) (*IMAGE_EXPORT_DIRECTORY, error) {
 	}
 	return (*IMAGE_EXPORT_DIRECTORY)(a2p(moduleBase + uintptr(rva))), nil
 }
+
+// PEBModuleBase returns the load address of an already-resident module found by
+// walking the PEB loader list, without calling GetModuleHandle.
+func PEBModuleBase(name string) (uintptr, bool) {
+	return pebModuleBase(name)
+}
+
+// ResolveExportByName resolves an export of a mapped module using djb2 hash
+// name comparison against its export table, without calling GetProcAddress.
+// The chain tracks forwarded-export recursion.
+func ResolveExportByName(moduleBase uintptr, name string, chain map[string]struct{}) (uintptr, error) {
+	return resolveExportByName(moduleBase, name, chain)
+}
