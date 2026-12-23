@@ -48,6 +48,7 @@ type Module struct {
 	recursiveMu    sync.Mutex
 	forwarders     map[string]resolvedWindowsExport
 	recursiveRange bool
+	headersWiped   bool
 }
 
 func imageHasGoBuildInfo(data []byte) bool {
@@ -419,42 +420,73 @@ var haveHookedRtlPcToFileHeader sync.Once
 var hookRtlPcToFileHeaderResult error
 
 func hookRtlPcToFileHeader() error {
-	var kernelBase windows.Handle
-	err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, windows.StringToUTF16Ptr("kernelbase.dll"), &kernelBase)
-	if err != nil {
-		return err
+	// Walk the PEB loader module list and redirect RtlPcToFileHeader imports
+	// in every loaded module, so callers that resolve through any IAT (not
+	// only kernelbase's) receive the loaded image base for reflective module
+	// addresses. Direct ntdll export callers are still covered for the
+	// kernelbase path because kernelbase is itself in the module list.
+	peb := windows.RtlGetCurrentPeb()
+	if peb == nil || peb.Ldr == nil {
+		return errors.New("PEB loader data unavailable")
 	}
-	imageBase := unsafe.Pointer(kernelBase)
-	dosHeader := (*IMAGE_DOS_HEADER)(imageBase)
-	ntHeaders := (*IMAGE_NT_HEADERS)(unsafe.Add(imageBase, dosHeader.E_lfanew))
+	head := &peb.Ldr.InMemoryOrderModuleList
+	patched := 0
+	for entry := head.Flink; entry != nil && entry != head; entry = entry.Flink {
+		tableEntry := (*windows.LDR_DATA_TABLE_ENTRY)(unsafe.Pointer(uintptr(unsafe.Pointer(entry)) - unsafe.Offsetof(windows.LDR_DATA_TABLE_ENTRY{}.InMemoryOrderLinks)))
+		if tableEntry.DllBase == 0 {
+			continue
+		}
+		if err := hookRtlPcToFileHeaderInModule(tableEntry.DllBase); err == nil {
+			patched++
+		}
+	}
+	if patched == 0 {
+		return errors.New("RtlPcToFileHeader not hooked in any module")
+	}
+	return nil
+}
+
+func hookRtlPcToFileHeaderInModule(imageBase uintptr) error {
+	dosHeader := (*IMAGE_DOS_HEADER)(a2p(imageBase))
+	if dosHeader.E_magic != IMAGE_DOS_SIGNATURE {
+		return errors.New("module without DOS header")
+	}
+	ntHeaders := (*IMAGE_NT_HEADERS)(a2p(imageBase + uintptr(dosHeader.E_lfanew)))
+	if ntHeaders.Signature != IMAGE_NT_SIGNATURE {
+		return errors.New("module without NT header")
+	}
 	importsDirectory := ntHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
-	importDescriptor := (*IMAGE_IMPORT_DESCRIPTOR)(unsafe.Add(imageBase, importsDirectory.VirtualAddress))
-	for ; importDescriptor.Name != 0; importDescriptor = (*IMAGE_IMPORT_DESCRIPTOR)(unsafe.Add(unsafe.Pointer(importDescriptor), unsafe.Sizeof(*importDescriptor))) {
-		libraryName := windows.BytePtrToString((*byte)(unsafe.Add(imageBase, importDescriptor.Name)))
-		if strings.EqualFold(libraryName, "ntdll.dll") {
-			break
+	if importsDirectory.VirtualAddress == 0 {
+		return errors.New("no import table")
+	}
+	importDescriptor := (*IMAGE_IMPORT_DESCRIPTOR)(a2p(imageBase + uintptr(importsDirectory.VirtualAddress)))
+	for ; importDescriptor.Name != 0; importDescriptor = (*IMAGE_IMPORT_DESCRIPTOR)(a2p(uintptr(unsafe.Pointer(importDescriptor)) + unsafe.Sizeof(*importDescriptor))) {
+		libraryName := windows.BytePtrToString((*byte)(a2p(imageBase + uintptr(importDescriptor.Name))))
+		if !strings.EqualFold(libraryName, "ntdll.dll") {
+			continue
 		}
-	}
-	if importDescriptor.Name == 0 {
-		return errors.New("ntdll.dll not found")
-	}
-	originalThunk := (*uintptr)(unsafe.Add(imageBase, importDescriptor.OriginalFirstThunk()))
-	thunk := (*uintptr)(unsafe.Add(imageBase, importDescriptor.FirstThunk))
-	for ; *originalThunk != 0; originalThunk = (*uintptr)(unsafe.Add(unsafe.Pointer(originalThunk), unsafe.Sizeof(*originalThunk))) {
-		if *originalThunk&IMAGE_ORDINAL_FLAG == 0 {
-			function := (*IMAGE_IMPORT_BY_NAME)(unsafe.Add(imageBase, *originalThunk))
-			name := windows.BytePtrToString(&function.Name[0])
-			if name == "RtlPcToFileHeader" {
-				break
+		originalThunk := (*uintptr)(a2p(imageBase + uintptr(importDescriptor.OriginalFirstThunk())))
+		thunk := (*uintptr)(a2p(imageBase + uintptr(importDescriptor.FirstThunk)))
+		for ; *originalThunk != 0; originalThunk = (*uintptr)(a2p(uintptr(unsafe.Pointer(originalThunk)) + unsafe.Sizeof(*originalThunk))) {
+			if *originalThunk&IMAGE_ORDINAL_FLAG == 0 {
+				function := (*IMAGE_IMPORT_BY_NAME)(a2p(imageBase + *originalThunk))
+				name := windows.BytePtrToString(&function.Name[0])
+				if name == "RtlPcToFileHeader" {
+					if err := hookRtlPcToFileHeaderThunk(thunk); err != nil {
+						return err
+					}
+					return nil
+				}
 			}
+			thunk = (*uintptr)(a2p(uintptr(unsafe.Pointer(thunk)) + unsafe.Sizeof(*thunk)))
 		}
-		thunk = (*uintptr)(unsafe.Add(unsafe.Pointer(thunk), unsafe.Sizeof(*thunk)))
 	}
-	if *originalThunk == 0 {
-		return errors.New("RtlPcToFileHeader not found")
-	}
+	return errors.New("RtlPcToFileHeader not found")
+}
+
+func hookRtlPcToFileHeaderThunk(thunk *uintptr) error {
 	var oldProtect uint32
-	err = windows.VirtualProtect(uintptr(unsafe.Pointer(thunk)), unsafe.Sizeof(*thunk), windows.PAGE_READWRITE, &oldProtect)
+	err := windows.VirtualProtect(uintptr(unsafe.Pointer(thunk)), unsafe.Sizeof(*thunk), windows.PAGE_READWRITE, &oldProtect)
 	if err != nil {
 		return err
 	}
@@ -471,11 +503,7 @@ func hookRtlPcToFileHeader() error {
 		ret, _, _ := syscall.Syscall(originalRtlPcToFileHeader, 2, pcValue, uintptr(unsafe.Pointer(baseOfImage)), 0)
 		return ret
 	})
-	err = windows.VirtualProtect(uintptr(unsafe.Pointer(thunk)), unsafe.Sizeof(*thunk), oldProtect, &oldProtect)
-	if err != nil {
-		return err
-	}
-	return nil
+	return windows.VirtualProtect(uintptr(unsafe.Pointer(thunk)), unsafe.Sizeof(*thunk), oldProtect, &oldProtect)
 }
 
 // LoadLibrary loads module image to memory.
@@ -483,6 +511,22 @@ func LoadLibrary(data []byte) (module *Module, err error) {
 	return loadLibrary(data, func(module *Module) error {
 		return module.buildImportTable()
 	})
+}
+
+// RegisterExceptionHandlers controls whether loaded images register their
+// exception tables via RtlAddFunctionTable. Registration is required for x64
+// SEH/C++ payloads to unwind correctly, but it also makes the module visible
+// in unwind data used by some scanners. Default is on for compatibility.
+var RegisterExceptionHandlers = true
+
+// LoadLibraryDisallowingExceptionRegistration loads module image to memory
+// without registering its exception table.
+func LoadLibraryDisallowingExceptionRegistration(data []byte) (module *Module, err error) {
+	defer func(enabled bool) {
+		RegisterExceptionHandlers = enabled
+	}(RegisterExceptionHandlers)
+	RegisterExceptionHandlers = false
+	return LoadLibrary(data)
 }
 
 func loadLibrary(data []byte, buildImports func(*Module) error) (module *Module, err error) {
@@ -539,22 +583,17 @@ func loadLibrary(data []byte, buildImports func(*Module) error) (module *Module,
 		}
 	}()
 
-	// Reserve memory for image of library.
+	// Reserve memory for image of library at an arbitrary position so loaded
+	// images do not cluster at the PE preferred base. Relocations adjust the
+	// image to wherever it lands.
 	// TODO: Is it correct to commit the complete memory region at once? Calling DllEntry raises an exception if we don't.
-	module.codeBase, err = windows.VirtualAlloc(oldHeader.OptionalHeader.ImageBase,
+	module.codeBase, err = windows.VirtualAlloc(0,
 		alignedImageSize,
-		windows.MEM_RESERVE|windows.MEM_COMMIT,
+		windows.MEM_RESERVE|windows.MEM_COMMIT|windows.MEM_TOP_DOWN,
 		windows.PAGE_READWRITE)
 	if err != nil {
-		// Try to allocate memory at arbitrary position.
-		module.codeBase, err = windows.VirtualAlloc(0,
-			alignedImageSize,
-			windows.MEM_RESERVE|windows.MEM_COMMIT,
-			windows.PAGE_READWRITE)
-		if err != nil {
-			err = fmt.Errorf("Error allocating code: %w", err)
-			return
-		}
+		err = fmt.Errorf("Error allocating code: %w", err)
+		return
 	}
 	err = module.check4GBBoundaries(alignedImageSize)
 	if err != nil {
@@ -615,10 +654,12 @@ func loadLibrary(data []byte, buildImports func(*Module) error) (module *Module,
 		return
 	}
 
-	// Register exception tables, if they exist.
-	err = module.registerExceptionHandlers()
-	if err != nil {
-		return
+	// Register exception tables, if they exist and registration is enabled.
+	if RegisterExceptionHandlers {
+		err = module.registerExceptionHandlers()
+		if err != nil {
+			return
+		}
 	}
 
 	// Register function PCs.
@@ -674,7 +715,41 @@ func loadLibrary(data []byte, buildImports func(*Module) error) (module *Module,
 	if module.recursive == nil {
 		module.buildNameExports()
 	}
+
+	// All header-directory consumers have run. Wipe the PE headers from the
+	// mapped image so memory scanners cannot fingerprint the module by its
+	// MZ/PE magic, keeping a private Go-side snapshot for later lookups.
+	module.wipeHeaders()
+
 	return
+}
+
+func (module *Module) wipeHeaders() {
+	if module.headers == nil || module.headersWiped {
+		return
+	}
+	size := uintptr(module.headers.OptionalHeader.SizeOfHeaders)
+	if size == 0 || module.codeBase == 0 {
+		return
+	}
+	e_lfanew := uintptr(unsafe.Pointer(module.headers)) - module.codeBase
+	snapshot := make([]byte, size)
+	memcpy(uintptr(unsafe.Pointer(&snapshot[0])), module.codeBase, size)
+
+	var oldProtect uint32
+	if err := windows.VirtualProtect(module.codeBase, size, windows.PAGE_READWRITE, &oldProtect); err != nil {
+		// Headers are normally still read-write; only skip the wipe when the
+		// page protections could not be relaxed.
+		return
+	}
+	var zero []byte
+	unsafeSlice(unsafe.Pointer(&zero), a2p(module.codeBase), int(size))
+	for i := range zero {
+		zero[i] = 0
+	}
+	_ = windows.VirtualProtect(module.codeBase, size, oldProtect, &oldProtect)
+	module.headers = (*IMAGE_NT_HEADERS)(a2p(uintptr(unsafe.Pointer(&snapshot[0])) + e_lfanew))
+	module.headersWiped = true
 }
 
 // Free releases module resources. Started Go runtime images remain pinned.
