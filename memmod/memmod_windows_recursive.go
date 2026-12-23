@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/sliverarmory/reflektor/internal/pebwalk"
 	"golang.org/x/sys/windows"
 )
 
@@ -230,7 +231,7 @@ func (module *Module) buildImportTableRecursive() error {
 
 func (session *recursiveLoadSession) resolveImport(importer *Module, name string) (recursiveImport, error) {
 	if isWindowsSystemDependency(name) {
-		if base, resident := pebModuleBase(name); resident {
+		if base, resident := pebwalk.PEBModuleBase(name); resident {
 			return recursiveImport{base: base}, nil
 		}
 		handle, err := windows.LoadLibraryEx(name, 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -272,7 +273,7 @@ func (session *recursiveLoadSession) resolveImport(importer *Module, name string
 
 func (dependency recursiveImport) procAddressByName(name string, chain map[string]struct{}) (resolvedWindowsExport, error) {
 	if dependency.handle != 0 || dependency.base != 0 {
-		address, err := resolveExportByName(dependency.base, name, chain)
+		address, err := pebwalk.ResolveExportByName(dependency.base, name, chain)
 		return resolvedWindowsExport{address: address}, err
 	}
 	return dependency.module.recursiveProcAddressByName(name, chain)
@@ -280,7 +281,7 @@ func (dependency recursiveImport) procAddressByName(name string, chain map[strin
 
 func (dependency recursiveImport) procAddressByOrdinal(ordinal uint16, chain map[string]struct{}) (resolvedWindowsExport, error) {
 	if dependency.handle != 0 || dependency.base != 0 {
-		address, err := resolveExportByOrdinal(dependency.base, ordinal, chain)
+		address, err := pebwalk.ResolveExportByOrdinal(dependency.base, ordinal, chain)
 		return resolvedWindowsExport{address: address}, err
 	}
 	return dependency.module.recursiveProcAddressByOrdinal(ordinal, chain)
